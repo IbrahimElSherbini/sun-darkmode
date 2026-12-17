@@ -96,7 +96,7 @@ Most people won't need to edit config files directly, since offsets and auto-loc
 - `~/.local/bin/sun-darkmode` (compiled binary)
 - `~/Library/LaunchAgents/com.local.sun-darkmode.plist` (background schedule)
 - `~/.config/sun-darkmode/config.json` (your settings)
-- `~/Library/Application Support/sun-darkmode/state.json` (cached state & IP location)
+- `~/Library/Application Support/sun-darkmode/` (`state.json` and `state.lock`)
 
 ## Uninstall
 

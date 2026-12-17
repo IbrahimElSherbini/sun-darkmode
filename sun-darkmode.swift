@@ -328,6 +328,29 @@ private func saveConfig(_ config: Config, to paths: Paths) -> Bool {
     }
 }
 
+// Serialize read-modify-write state updates across the menu, CLI, and background runs.
+private func lockState(_ paths: Paths, quiet: Bool = false) -> Int32 {
+    do {
+        try FileManager.default.createDirectory(
+            at: paths.stateDir, withIntermediateDirectories: true)
+    } catch {
+        if !quiet {
+            printError("Could not prepare state directory: \(error.localizedDescription)")
+        }
+        return -1
+    }
+    let lockPath = paths.stateDir.appendingPathComponent("state.lock").path
+    let fd = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+    guard fd >= 0, flock(fd, LOCK_EX) == 0 else {
+        if fd >= 0 { close(fd) }
+        if !quiet {
+            printError("Could not lock state file.")
+        }
+        return -1
+    }
+    return fd
+}
+
 private func saveState(_ state: State, to paths: Paths) {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -718,43 +741,57 @@ private func calculateSolarDay(
     return .normal(sunrise: sunrise, sunset: sunset)
 }
 
-private func currentSolarCycle(
+private struct SolarEvent {
+    let date: Date
+    let targetDark: Bool
+    let cycleDate: String
+}
+
+private func solarSchedule(
     for now: Date,
     coords: Coordinates,
     sunriseOffsetMinutes: Int,
     sunsetOffsetMinutes: Int,
     timeZone: TimeZone = .current
-) -> SolarCycle {
-    var localCal = Calendar(identifier: .gregorian)
-    localCal.timeZone = timeZone
-    let startOfToday = localCal.startOfDay(for: now)
-    let todayStr = formatCycleDate(startOfToday, calendar: localCal)
-    let yesterdayDate = localCal.date(byAdding: .day, value: -1, to: startOfToday) ?? startOfToday
-    let yesterdayStr = formatCycleDate(yesterdayDate, calendar: localCal)
+) -> (current: SolarCycle, next: SolarEvent?) {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    let start = calendar.startOfDay(for: now)
+    var today = SolarDay.polarNight
+    var events: [SolarEvent] = []
 
-    let day = calculateSolarDay(
-        for: now,
-        coords: coords,
-        sunriseOffsetMinutes: sunriseOffsetMinutes,
-        sunsetOffsetMinutes: sunsetOffsetMinutes,
-        timeZone: timeZone
-    )
-
-    switch day {
-    case .polarDay:
-        return SolarCycle(period: "day", cycleDate: todayStr, day: day)
-    case .polarNight:
-        return SolarCycle(period: "night", cycleDate: todayStr, day: day)
-    case .normal(let sunrise, let sunset):
-        if now < sunrise {
-            // Pre-sunrise belongs to yesterday's night so crossing midnight never resets an override.
-            return SolarCycle(period: "night", cycleDate: yesterdayStr, day: day)
-        } else if now < sunset {
-            return SolarCycle(period: "day", cycleDate: todayStr, day: day)
-        } else {
-            return SolarCycle(period: "night", cycleDate: todayStr, day: day)
+    // Evaluate across -2...2 days so offsets pushing sunrise or sunset past midnight work cleanly.
+    for delta in -2...2 {
+        guard let day = calendar.date(byAdding: .day, value: delta, to: start) else { continue }
+        let solar = calculateSolarDay(
+            for: day,
+            coords: coords,
+            sunriseOffsetMinutes: sunriseOffsetMinutes,
+            sunsetOffsetMinutes: sunsetOffsetMinutes,
+            timeZone: timeZone
+        )
+        if delta == 0 { today = solar }
+        let key = formatCycleDate(day, calendar: calendar)
+        switch solar {
+        case .normal(let rise, let set):
+            events.append(SolarEvent(date: rise, targetDark: false, cycleDate: key))
+            events.append(SolarEvent(date: set, targetDark: true, cycleDate: key))
+        case .polarDay:
+            events.append(SolarEvent(date: day, targetDark: false, cycleDate: "polar"))
+        case .polarNight:
+            events.append(SolarEvent(date: day, targetDark: true, cycleDate: "polar"))
         }
     }
+
+    events.sort { $0.date < $1.date }
+    let last = events.last { $0.date <= now }
+    let current = SolarCycle(
+        period: last?.targetDark == false ? "day" : "night",
+        cycleDate: last?.cycleDate ?? formatCycleDate(start, calendar: calendar),
+        day: today
+    )
+    let next = events.first { $0.date > now && $0.targetDark != current.shouldBeDark }
+    return (current, next)
 }
 
 private func needsTransition(state: State, current: SolarCycle) -> Bool {
@@ -764,50 +801,6 @@ private func needsTransition(state: State, current: SolarCycle) -> Bool {
         return true
     }
     return false
-}
-
-private struct NextTransition {
-    let date: Date
-    let targetDark: Bool
-}
-
-private func nextSolarTransition(
-    for now: Date,
-    coords: Coordinates,
-    sunriseOffsetMinutes: Int,
-    sunsetOffsetMinutes: Int,
-    timeZone: TimeZone = .current
-) -> NextTransition? {
-    let today = calculateSolarDay(
-        for: now,
-        coords: coords,
-        sunriseOffsetMinutes: sunriseOffsetMinutes,
-        sunsetOffsetMinutes: sunsetOffsetMinutes,
-        timeZone: timeZone
-    )
-    guard case .normal(let todayRise, let todaySet) = today else { return nil }
-    if now < todayRise {
-        return NextTransition(date: todayRise, targetDark: false)
-    }
-    if now < todaySet {
-        return NextTransition(date: todaySet, targetDark: true)
-    }
-    var localCal = Calendar(identifier: .gregorian)
-    localCal.timeZone = timeZone
-    let startOfToday = localCal.startOfDay(for: now)
-    if let tomorrowNoon = localCal.date(byAdding: .hour, value: 36, to: startOfToday) {
-        let tomorrow = calculateSolarDay(
-            for: tomorrowNoon,
-            coords: coords,
-            sunriseOffsetMinutes: sunriseOffsetMinutes,
-            sunsetOffsetMinutes: sunsetOffsetMinutes,
-            timeZone: timeZone
-        )
-        if case .normal(let tomorrowRise, _) = tomorrow {
-            return NextTransition(date: tomorrowRise, targetDark: false)
-        }
-    }
-    return nil
 }
 
 private func formatCountdown(seconds: TimeInterval) -> String {
@@ -968,6 +961,7 @@ private func printSolarSummary(
     config: Config,
     state: State,
     cycle: SolarCycle,
+    next: SolarEvent?,
     now: Date
 ) {
     print("Config file:   \(paths.configFile.path)")
@@ -1014,12 +1008,7 @@ private func printSolarSummary(
         print("Sunset:        none (sun stays below horizon)")
     }
 
-    if let next = nextSolarTransition(
-        for: now,
-        coords: coords,
-        sunriseOffsetMinutes: config.sunriseOffsetMinutes,
-        sunsetOffsetMinutes: config.sunsetOffsetMinutes
-    ) {
+    if let next {
         let modeName = next.targetDark ? "Dark Mode" : "Light Mode"
         let countdown = formatCountdown(seconds: next.date.timeIntervalSince(now))
         print("Next switch:   \(modeName) \(countdown) (at \(formatShortLocalTime(next.date)))")
@@ -1216,7 +1205,7 @@ private func renderMenu(
     let baseDay = calculateSolarDay(
         for: now, coords: coords, sunriseOffsetMinutes: 0, sunsetOffsetMinutes: 0, timeZone: localTZ
     )
-    let cycle = currentSolarCycle(
+    let (cycle, next) = solarSchedule(
         for: now,
         coords: coords,
         sunriseOffsetMinutes: config.sunriseOffsetMinutes,
@@ -1268,13 +1257,7 @@ private func renderMenu(
     }
 
     let nextLine: String
-    if let next = nextSolarTransition(
-        for: now,
-        coords: coords,
-        sunriseOffsetMinutes: config.sunriseOffsetMinutes,
-        sunsetOffsetMinutes: config.sunsetOffsetMinutes,
-        timeZone: localTZ
-    ) {
+    if let next {
         let nextMode = next.targetDark ? "Dark Mode" : "Light Mode"
         let countdown = formatCountdown(seconds: next.date.timeIntervalSince(now))
         nextLine =
@@ -1463,6 +1446,14 @@ private func runInteractiveMenu(paths: Paths) -> Int32 {
                 config: config, state: state, schedule: schedule, selected: selected,
                 statusMessage: "Checking location via IP...", statusIsWarning: false,
                 confirmUninstall: false)
+            let lock = lockState(paths, quiet: true)
+            guard lock >= 0 else {
+                statusMessage = "Could not lock state file."
+                statusIsWarning = true
+                return
+            }
+            defer { close(lock) }
+            state = loadState(from: paths.stateFile)
             let now = Date()
             let localTZ = TimeZone.current
             state.ipCheckedAt = formatISO8601(now)
@@ -1493,17 +1484,25 @@ private func runInteractiveMenu(paths: Paths) -> Int32 {
 
         func syncMacNow() {
             confirmUninstall = false
+            let lock = lockState(paths, quiet: true)
+            guard lock >= 0 else {
+                statusMessage = "Could not lock state file."
+                statusIsWarning = true
+                return
+            }
+            defer { close(lock) }
+            state = loadState(from: paths.stateFile)
             let now = Date()
             let localTZ = TimeZone.current
             let (coords, _) = resolveLocation(
                 config: config, state: state, now: now, localTimeZone: localTZ)
-            let cycle = currentSolarCycle(
+            let cycle = solarSchedule(
                 for: now,
                 coords: coords,
                 sunriseOffsetMinutes: config.sunriseOffsetMinutes,
                 sunsetOffsetMinutes: config.sunsetOffsetMinutes,
                 timeZone: localTZ
-            )
+            ).current
             if setDarkMode(cycle.shouldBeDark) {
                 state.period = cycle.period
                 state.cycleDate = cycle.cycleDate
@@ -1520,6 +1519,7 @@ private func runInteractiveMenu(paths: Paths) -> Int32 {
 
         var running = true
         while running {
+            state = loadState(from: paths.stateFile)
             renderMenu(
                 config: config,
                 state: state,
@@ -1748,12 +1748,19 @@ private func main() -> Int32 {
         return runInteractiveMenu(paths: paths)
     }
 
-    let now = Date()
+    let isReadOnly = (command == .status || command == .dryRun)
+    var lock: Int32 = -1
+    if !isReadOnly {
+        lock = lockState(paths)
+        guard lock >= 0 else { return 1 }
+    }
+    defer { if lock >= 0 { close(lock) } }
+
+    var now = Date()
     let localTZ = TimeZone.current
     let config = loadConfig(from: paths.configFile)
     var state = loadState(from: paths.stateFile)
 
-    let isReadOnly = (command == .status || command == .dryRun)
     var stateDirty = false
 
     if !isReadOnly && isIPLookupDue(config: config, state: state, now: now, localTimeZone: localTZ)
@@ -1775,9 +1782,10 @@ private func main() -> Int32 {
         }
     }
 
+    now = Date()
     let (coords, source) = resolveLocation(
         config: config, state: state, now: now, localTimeZone: localTZ)
-    let cycle = currentSolarCycle(
+    let (cycle, next) = solarSchedule(
         for: now,
         coords: coords,
         sunriseOffsetMinutes: config.sunriseOffsetMinutes,
@@ -1789,7 +1797,7 @@ private func main() -> Int32 {
     case .status:
         printSolarSummary(
             paths: paths, coords: coords, source: source, config: config, state: state,
-            cycle: cycle, now: now)
+            cycle: cycle, next: next, now: now)
         let darkLabel: String
         if let isDark = readDarkMode() {
             darkLabel = isDark ? "Dark" : "Light"
@@ -1805,7 +1813,7 @@ private func main() -> Int32 {
     case .dryRun:
         printSolarSummary(
             paths: paths, coords: coords, source: source, config: config, state: state,
-            cycle: cycle, now: now)
+            cycle: cycle, next: next, now: now)
         if isIPLookupDue(config: config, state: state, now: now, localTimeZone: localTZ) {
             print("IP refresh:    would check IP location on a live run (skipped in dry-run)")
         }
