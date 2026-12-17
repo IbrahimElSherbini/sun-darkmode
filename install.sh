@@ -59,16 +59,50 @@ TMP_BIN=""
 echo "Installed binary to $BIN_PATH"
 
 if [[ ! -f "$CONFIG_PATH" ]]; then
-    cat > "$CONFIG_PATH" <<'EOF'
+    AUTO_LOCATE="false"
+    CFG_LAT="null"
+    CFG_LON="null"
+
+    if [[ -t 1 && -r /dev/tty ]]; then
+        echo ""
+        printf "Auto-detect your city via HTTPS once a day? [Y/n] "
+        read -r LOC_REPLY </dev/tty || LOC_REPLY="n"
+        case "$LOC_REPLY" in
+            ""|[Yy]|[Yy][Ee][Ss])
+                AUTO_LOCATE="true"
+                ;;
+            *)
+                AUTO_LOCATE="false"
+                printf "Optional: enter 'latitude, longitude' (or press Enter to estimate from timezone): "
+                read -r COORD_REPLY </dev/tty || COORD_REPLY=""
+                if [[ -n "$COORD_REPLY" ]]; then
+                    if [[ "$COORD_REPLY" =~ ^[[:space:]]*(-?[0-9]+(\.[0-9]+)?)[[:space:]]*,[[:space:]]*(-?[0-9]+(\.[0-9]+)?)[[:space:]]*$ ]]; then
+                        RAW_LAT="${BASH_REMATCH[1]}"
+                        RAW_LON="${BASH_REMATCH[3]}"
+                        if awk -v lat="$RAW_LAT" -v lon="$RAW_LON" 'BEGIN { exit !(lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) }'; then
+                            CFG_LAT="$RAW_LAT"
+                            CFG_LON="$RAW_LON"
+                        else
+                            echo "Coordinates out of range; using timezone estimate instead (you can edit $CONFIG_PATH anytime)."
+                        fi
+                    else
+                        echo "Could not parse coordinates; using timezone estimate instead (you can edit $CONFIG_PATH anytime)."
+                    fi
+                fi
+                ;;
+        esac
+    fi
+
+    cat > "$CONFIG_PATH" <<EOF
 {
-  "latitude": null,
-  "longitude": null,
-  "auto_locate_via_ip": true,
+  "latitude": $CFG_LAT,
+  "longitude": $CFG_LON,
+  "auto_locate_via_ip": $AUTO_LOCATE,
   "sunrise_offset_minutes": 0,
   "sunset_offset_minutes": 0
 }
 EOF
-    echo "Created default config at $CONFIG_PATH"
+    echo "Created config at $CONFIG_PATH"
 else
     echo "Keeping existing config at $CONFIG_PATH"
 fi

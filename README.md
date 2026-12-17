@@ -8,13 +8,9 @@ Single Swift file, zero dependencies, zero idle RAM, no menu bar or Dock icon, a
 
 ## Install
 
-Open **Terminal** (`⌘ + Space`, type `Terminal`, press Enter) and run:
+Requires Apple's Command Line Tools (`xcode-select --install`). No `sudo` or admin password is needed.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/IbrahimElSherbini/sun-darkmode/main/install.sh | bash
-```
-
-Or clone the repo to inspect the code first:
+Open **Terminal** (`⌘ + Space`, type `Terminal`, press Enter), clone the repo, and run the installer:
 
 ```bash
 git clone https://github.com/IbrahimElSherbini/sun-darkmode.git
@@ -22,11 +18,15 @@ cd sun-darkmode
 ./install.sh
 ```
 
-No `sudo` or admin password is needed. The installer compiles `sun-darkmode.swift` locally (~2 seconds, avoiding Gatekeeper unsigned-binary prompts), sets up the background schedule, and offers to add `~/.local/bin` to your shell `PATH` so you can run `sun-darkmode` directly.
+Or use the quick 1-line install (no `git` needed):
 
-A couple of normal macOS prompts to expect on first install:
-- If Apple's Command Line Tools aren't installed yet, Terminal will prompt you to run `xcode-select --install` once before re-running the install command.
-- macOS will show a one-time **"Background Items Added"** notification. Leave it enabled in **System Settings → General → Login Items & Extensions**.
+```bash
+curl -fsSL https://raw.githubusercontent.com/IbrahimElSherbini/sun-darkmode/main/install.sh | bash
+```
+
+The installer compiles `sun-darkmode.swift` locally (~2 seconds, avoiding Gatekeeper unsigned-binary prompts), asks on a fresh install whether you want daily HTTPS city auto-detection (or to stay 100% offline with manual coordinates / timezone estimate), sets up the background schedule, and offers to add `~/.local/bin` to your shell `PATH` so you can run `sun-darkmode` directly.
+
+One normal macOS prompt to expect: macOS will show a one-time **"Background Items Added"** notification. Leave it enabled in **System Settings → General → Login Items & Extensions**.
 
 To upgrade later, just re-run the install command. Your existing `config.json` is kept intact.
 
@@ -88,7 +88,7 @@ Most people won't need to edit config files directly, since offsets and auto-loc
 
 - **Scheduling:** Runs via a `launchd` LaunchAgent using wall-clock `StartCalendarInterval` (`:00, :05, :10, ... :55`) plus `RunAtLoad`. Transitions happen within 0-5 minutes while awake, and immediately on wake if your MacBook slept across sunrise or sunset. Each run takes ~10ms and exits, using 0 MB RAM between checks.
 - **Manual overrides:** Stores the last applied solar cycle (`date` + `day`/`night`) in `state.json`. If you manually toggle Light or Dark Mode, `sun-darkmode` leaves it alone until the next real sunrise or sunset (resetting cleanly the next morning if your Mac slept all night, without falsely resetting at midnight).
-- **Location & privacy:** When `auto_locate_via_ip` is enabled, approximate coordinates and city name are fetched at most once every 24 hours from `https://ipapi.co/json/` (falling back to `http://ip-api.com/json/?fields=status,lat,lon,offset,timezone,city,country`) with a 3-second timeout, and cached in `state.json` without touching `config.json`. Results whose time zone differs from your Mac's clock by more than 1 hour (such as a cross-region VPN) are ignored. Failed checks retry after 15 minutes, time-zone changes refresh automatically, and offline first runs fall back to an approximate time-zone estimate.
+- **Location & privacy:** Opt-in during install (and toggleable anytime in the menu). When `auto_locate_via_ip` is enabled, approximate coordinates and city name are fetched over HTTPS at most once every 24 hours from `https://ipapi.co/json/` (falling back to `https://ipwho.is/`) with a 3-second timeout, and cached in `state.json` without touching `config.json`. Results whose time zone differs from your Mac's clock by more than 1 hour (such as a cross-region VPN) are ignored. Failed checks retry after 15 minutes, time-zone changes refresh automatically, and offline runs without saved coordinates fall back to an approximate time-zone estimate.
 - **Appearance switching:** Dynamically loads `SkyLight.framework` (`SLSSetAppearanceThemeLegacy` / `SLSSetAppearanceThemeSwitchesAutomatically`) to toggle Dark Mode in-process and turn off macOS Auto appearance without AppleScript *System Events* permission popups. Falls back automatically to `/usr/bin/osascript` if those symbols are ever unavailable.
 
 ### Files on disk
@@ -107,6 +107,8 @@ Pick **Uninstall** inside `sun-darkmode`, run `./uninstall.sh`, or run:
 ```
 
 This unloads the LaunchAgent and removes all four files above cleanly. Night Shift settings are never touched.
+
+To return to Apple's automatic appearance schedule, go to **System Settings → Appearance** and select **Auto**.
 
 ## License
 

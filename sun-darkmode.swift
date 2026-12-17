@@ -47,7 +47,7 @@ private struct Config: Codable {
     static let defaultConfig = Config(
         latitude: nil,
         longitude: nil,
-        autoLocateViaIP: true,
+        autoLocateViaIP: false,
         sunriseOffsetMinutes: 0,
         sunsetOffsetMinutes: 0
     )
@@ -363,14 +363,19 @@ private struct IPApiCoResponse: Decodable {
     }
 }
 
-private struct IPApiComResponse: Decodable {
-    let status: String?
-    let lat: Double?
-    let lon: Double?
+private struct IPWhoIsTimezone: Decodable {
+    let id: String?
     let offset: Int?
-    let timezone: String?
+    let utc: String?
+}
+
+private struct IPWhoIsResponse: Decodable {
+    let success: Bool?
+    let latitude: Double?
+    let longitude: Double?
     let city: String?
     let country: String?
+    let timezone: IPWhoIsTimezone?
 }
 
 private func buildLocationName(city: String?, country: String?) -> String? {
@@ -445,6 +450,28 @@ private func evaluateIPLocation(
     return .vpnSkipped
 }
 
+private func parseIPWhoIsResponse(_ data: Data, now: Date) -> IPLocation? {
+    guard let decoded = try? JSONDecoder().decode(IPWhoIsResponse.self, from: data),
+        decoded.success == true,
+        let lat = decoded.latitude,
+        let lon = decoded.longitude,
+        isValidLatitude(lat),
+        isValidLongitude(lon),
+        !(lat == 0 && lon == 0)
+    else {
+        return nil
+    }
+    let tzOffset =
+        decoded.timezone?.offset
+        ?? decoded.timezone?.id.flatMap { TimeZone(identifier: $0)?.secondsFromGMT(for: now) }
+        ?? parseUTCOffsetString(decoded.timezone?.utc)
+    return IPLocation(
+        coordinates: Coordinates(latitude: lat, longitude: lon),
+        utcOffsetSeconds: tzOffset,
+        locationName: buildLocationName(city: decoded.city, country: decoded.country)
+    )
+}
+
 private func fetchIPLocationRaw(now: Date) -> IPLocation? {
     if let primaryURL = URL(string: "https://ipapi.co/json/"),
         let data = fetchDataSynchronously(from: primaryURL, timeout: ipTimeoutSeconds),
@@ -465,25 +492,11 @@ private func fetchIPLocationRaw(now: Date) -> IPLocation? {
         )
     }
 
-    if let fallbackURL = URL(
-        string: "http://ip-api.com/json/?fields=status,lat,lon,offset,timezone,city,country"),
+    if let fallbackURL = URL(string: "https://ipwho.is/"),
         let data = fetchDataSynchronously(from: fallbackURL, timeout: ipTimeoutSeconds),
-        let decoded = try? JSONDecoder().decode(IPApiComResponse.self, from: data),
-        decoded.status == "success",
-        let lat = decoded.lat,
-        let lon = decoded.lon,
-        isValidLatitude(lat),
-        isValidLongitude(lon),
-        !(lat == 0 && lon == 0)
+        let location = parseIPWhoIsResponse(data, now: now)
     {
-        let tzOffset =
-            decoded.offset
-            ?? decoded.timezone.flatMap { TimeZone(identifier: $0)?.secondsFromGMT(for: now) }
-        return IPLocation(
-            coordinates: Coordinates(latitude: lat, longitude: lon),
-            utcOffsetSeconds: tzOffset,
-            locationName: buildLocationName(city: decoded.city, country: decoded.country)
-        )
+        return location
     }
 
     return nil
@@ -1662,6 +1675,9 @@ private func runUninstall(paths: Paths) -> Int32 {
 
     if !hadError {
         print("sun-darkmode uninstalled cleanly. Night Shift settings were not touched.")
+        print(
+            "To return to Apple's automatic appearance schedule, go to System Settings -> Appearance and select Auto."
+        )
     }
     return hadError ? 1 : 0
 }

@@ -27,3 +27,4 @@ remove_if_exists "config directory" "$CONFIG_DIR"
 remove_if_exists "binary" "$BIN_PATH"
 
 echo "sun-darkmode uninstalled cleanly. Night Shift settings were not touched."
+echo "To return to Apple's automatic appearance schedule, go to System Settings -> Appearance and select Auto."
